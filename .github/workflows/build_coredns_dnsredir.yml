@@ -22,7 +22,7 @@ on:
   push:
     branches: [ master ]
     paths:
-      - '.github/workflows/build.yml'
+      - '.github/workflows/build_coredns_dnsredir.yml'
       - 'trigger'
 
 permissions:

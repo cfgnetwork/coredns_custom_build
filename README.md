@@ -50,6 +50,7 @@ GitHub 仓库页 → **Actions** → **Build CoreDNS with dnsredir** → **Run w
 .
 ├── .github/workflows/
 │   └── build_coredns_dnsredir.yml   # 唯一现行工作流：构建 + 发布 Release
+├── config/                          # Corefile 与国内域名分流配置
 ├── trigger                          # push 触发构建用的标记文件
 ├── archive/                         # 历史归档（见 archive/README.md）
 ├── LICENSE
