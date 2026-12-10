@@ -76,6 +76,10 @@ jobs:
           EOF
           GOFLAGS=-mod=mod go generate coredns.go
           grep -n dnsredir core/dnsserver/zdirectives.go || true
+          # Populate go.sum with dnsredir's dependencies (go-ipset, dns-over-https, ...).
+          # Without this, the Build step (read-only module mode) fails with
+          # "missing go.sum entry" errors.
+          GOFLAGS=-mod=mod go mod tidy
 
       - name: Build
         env:
