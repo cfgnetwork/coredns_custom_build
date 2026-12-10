@@ -28,6 +28,8 @@ permissions:
 jobs:
   build:
     name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
+    outputs:
+      coredns_tag: ${{ steps.fetch.outputs.coredns_tag }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
@@ -46,6 +48,7 @@ jobs:
           go-version: stable
 
       - name: Fetch latest CoreDNS and dnsredir
+        id: fetch
         env:
           GH_TOKEN: ${{ github.token }}
           COREDNS_INPUT: ${{ inputs.coredns_version }}
@@ -57,6 +60,7 @@ jobs:
             COREDNS_TAG=$(gh api repos/coredns/coredns/releases/latest --jq .tag_name)
           fi
           echo "CoreDNS version to build: $COREDNS_TAG"
+          echo "coredns_tag=$COREDNS_TAG" >> "$GITHUB_OUTPUT"
           echo "COREDNS_TAG=$COREDNS_TAG" >> "$GITHUB_ENV"
           git clone --branch "$COREDNS_TAG" --depth 1 https://github.com/coredns/coredns.git coredns
           git clone --depth 1 https://github.com/leiless/dnsredir.git dnsredir
@@ -129,3 +133,35 @@ jobs:
           echo "- CoreDNS version: **${COREDNS_TAG}** (stock release, official plugins only)" >> "$GITHUB_STEP_SUMMARY"
           echo "- Custom plugin: **dnsredir** (leiless/dnsredir, latest master)" >> "$GITHUB_STEP_SUMMARY"
           echo "- Target: ${{ matrix.goos }}-${{ matrix.goarch }}" >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Publish release
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Create or update GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CORE_TAG: ${{ needs.build.outputs.coredns_tag }}
+        run: |
+          set -euxo pipefail
+          TAG="${CORE_TAG}-dnsredir"
+          echo "Release tag: $TAG"
+          find artifacts -type f | sort
+          if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
+              --title "CoreDNS ${TAG}" \
+              --notes "官方 CoreDNS ${CORE_TAG} 原版全部插件 + 第三方插件 leiless/dnsredir（仅此一个）。平台：linux-amd64 / linux-arm64 / windows-amd64。每个平台附 .build-info.txt 记录版本与 dnsredir 提交号。"
+          fi
+          # Upload every file found in the artifacts (binaries + build-info.txt).
+          # Deliberately not a hard-coded file list: when more targets are added
+          # to the build matrix later (e.g. linux-arm, darwin), their artifacts
+          # are picked up here automatically.
+          mapfile -t FILES < <(find artifacts -type f | sort)
+          echo "Uploading ${#FILES[@]} files"
+          gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${FILES[@]}"
