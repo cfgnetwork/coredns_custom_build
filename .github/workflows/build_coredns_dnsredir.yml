@@ -168,10 +168,19 @@ jobs:
               --title "CoreDNS ${TAG}" \
               --notes "官方 CoreDNS ${CORE_TAG}（已移除 azure/route53/etcd/clouddns/k8s_external/kubernetes/trace 等云/K8s 重型插件，其余官方插件保留）+ 第三方插件 leiless/dnsredir（仅此一个）。平台：linux-amd64 / linux-arm64 / windows-amd64。每个平台附 .build-info.txt 记录版本与 dnsredir 提交号。"
           fi
-          # Upload every file found in the artifacts (binaries + build-info.txt).
-          # Deliberately not a hard-coded file list: when more targets are added
-          # to the build matrix later (e.g. linux-arm, darwin), their artifacts
-          # are picked up here automatically.
-          mapfile -t FILES < <(find artifacts -type f | sort)
+          # Zip each platform's files (binary + build-info.txt) before
+          # uploading, so Release assets are ~10MB zips like the previous
+          # build's packaging instead of raw ~30MB binaries.
+          # Deliberately not a hard-coded list: when more targets are added
+          # to the build matrix later (e.g. linux-arm, darwin), their
+          # artifacts are picked up here automatically.
+          cd artifacts
+          for d in coredns-dnsredir-*; do
+            [ -d "$d" ] || continue
+            zip -r "../$d.zip" "$d"
+          done
+          cd ..
+          mapfile -t FILES < <(ls coredns-dnsredir-*.zip | sort)
           echo "Uploading ${#FILES[@]} files"
+          ls -la "${FILES[@]}"
           gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" --clobber "${FILES[@]}"
