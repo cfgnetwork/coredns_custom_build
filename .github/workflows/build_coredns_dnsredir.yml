@@ -1,7 +1,10 @@
 name: Build CoreDNS with dnsredir
 run-name: Build CoreDNS with dnsredir (${{ inputs.coredns_version || 'latest' }})
 
-# Builds stock CoreDNS (latest release) + the leiless/dnsredir plugin only.
+# Builds stock CoreDNS (latest release) + the leiless/dnsredir plugin only,
+# with the heavy cloud/K8s official plugins removed (azure, route53, etcd,
+# clouddns, k8s_external, kubernetes, trace) - same pruning as the previous
+# build-coredns.yml "normal" mode, which keeps the binary small.
 # Targets from README.md: linux-amd64, linux-arm64 (Raspberry Pi), windows-amd64.
 # CoreDNS version is NOT pinned by default: each run fetches the latest CoreDNS
 # release tag, unless a tag is given in the workflow_dispatch input.
@@ -74,6 +77,13 @@ jobs:
           cd coredns
           sed -i "s|^forward:forward|dnsredir:$MODULE_PATH\nforward:forward|g" plugin.cfg
           grep '^dnsredir:' plugin.cfg
+          # Remove heavy cloud/K8s official plugins (unused on a LAN DNS
+          # forwarder; kubernetes/azure/route53/etcd/clouddns drag in tens of
+          # MB of cloud SDKs). Same list as the previous build's normal mode.
+          for p in azure route53 trace etcd clouddns k8s_external kubernetes; do
+            sed -i "/^$p:/d" plugin.cfg
+          done
+          echo "----- plugin.cfg -----"; cat plugin.cfg
           cat >> go.mod <<EOF
           require $MODULE_PATH v0.0.0
           replace $MODULE_PATH => ../dnsredir
@@ -156,7 +166,7 @@ jobs:
           if ! gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             gh release create "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "CoreDNS ${TAG}" \
-              --notes "官方 CoreDNS ${CORE_TAG} 原版全部插件 + 第三方插件 leiless/dnsredir（仅此一个）。平台：linux-amd64 / linux-arm64 / windows-amd64。每个平台附 .build-info.txt 记录版本与 dnsredir 提交号。"
+              --notes "官方 CoreDNS ${CORE_TAG}（已移除 azure/route53/etcd/clouddns/k8s_external/kubernetes/trace 等云/K8s 重型插件，其余官方插件保留）+ 第三方插件 leiless/dnsredir（仅此一个）。平台：linux-amd64 / linux-arm64 / windows-amd64。每个平台附 .build-info.txt 记录版本与 dnsredir 提交号。"
           fi
           # Upload every file found in the artifacts (binaries + build-info.txt).
           # Deliberately not a hard-coded file list: when more targets are added
