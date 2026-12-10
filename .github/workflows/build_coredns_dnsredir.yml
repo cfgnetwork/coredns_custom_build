@@ -1,0 +1,127 @@
+name: Build CoreDNS with dnsredir
+run-name: Build CoreDNS with dnsredir (${{ inputs.coredns_version || 'latest' }})
+
+# Builds stock CoreDNS (latest release) + the leiless/dnsredir plugin only.
+# Targets from README.md: linux-amd64, linux-arm64 (Raspberry Pi), windows-amd64.
+# CoreDNS version is NOT pinned by default: each run fetches the latest CoreDNS
+# release tag, unless a tag is given in the workflow_dispatch input.
+# The actual version built is carried in the artifact/binary names and in the
+# run summary (the sidebar workflow name itself is static in GitHub Actions).
+
+on:
+  workflow_dispatch:
+    inputs:
+      coredns_version:
+        description: 'CoreDNS version tag (e.g. v1.15.0), or latest'
+        required: false
+        default: 'latest'
+        type: string
+  push:
+    branches: [ master ]
+    paths:
+      - '.github/workflows/build.yml'
+      - 'trigger'
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: Build ${{ matrix.goos }}-${{ matrix.goarch }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - goos: linux
+            goarch: amd64
+          - goos: linux
+            goarch: arm64
+          - goos: windows
+            goarch: amd64
+    steps:
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: stable
+
+      - name: Fetch latest CoreDNS and dnsredir
+        env:
+          GH_TOKEN: ${{ github.token }}
+          COREDNS_INPUT: ${{ inputs.coredns_version }}
+        run: |
+          set -euxo pipefail
+          if [ -n "$COREDNS_INPUT" ] && [ "$COREDNS_INPUT" != "latest" ]; then
+            COREDNS_TAG="$COREDNS_INPUT"
+          else
+            COREDNS_TAG=$(gh api repos/coredns/coredns/releases/latest --jq .tag_name)
+          fi
+          echo "CoreDNS version to build: $COREDNS_TAG"
+          echo "COREDNS_TAG=$COREDNS_TAG" >> "$GITHUB_ENV"
+          git clone --branch "$COREDNS_TAG" --depth 1 https://github.com/coredns/coredns.git coredns
+          git clone --depth 1 https://github.com/leiless/dnsredir.git dnsredir
+          echo "DNSREDIR_SHA=$(git -C dnsredir rev-parse --short HEAD)" >> "$GITHUB_ENV"
+
+      - name: Inject dnsredir into CoreDNS
+        run: |
+          set -euxo pipefail
+          MODULE_PATH=$(awk '/^module / {print $2}' dnsredir/go.mod)
+          echo "dnsredir module: $MODULE_PATH"
+          cd coredns
+          sed -i "s|^forward:forward|dnsredir:$MODULE_PATH\nforward:forward|g" plugin.cfg
+          grep '^dnsredir:' plugin.cfg
+          cat >> go.mod <<EOF
+          require $MODULE_PATH v0.0.0
+          replace $MODULE_PATH => ../dnsredir
+          EOF
+          GOFLAGS=-mod=mod go generate coredns.go
+          grep -n dnsredir core/dnsserver/zdirectives.go || true
+
+      - name: Build
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: ${{ matrix.goarch }}
+          CGO_ENABLED: '0'
+        run: |
+          set -euxo pipefail
+          cd coredns
+          EXT=""
+          if [ "$GOOS" = "windows" ]; then EXT=".exe"; fi
+          OUT="coredns-dnsredir-${COREDNS_TAG}-${GOOS}-${GOARCH}${EXT}"
+          go build -trimpath -ldflags "-s -w" -o "$OUT" .
+          echo "ARTIFACT=$PWD/$OUT" >> "$GITHUB_ENV"
+          INFO="${OUT}.build-info.txt"
+          {
+            echo "Product: coredns-dnsredir"
+            echo "CoreDNS version: ${COREDNS_TAG}"
+            echo "Plugin: dnsredir (leiless/dnsredir @ ${DNSREDIR_SHA})"
+            echo "Target: ${GOOS}-${GOARCH}"
+            echo "Built: $(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          } > "$INFO"
+          echo "INFOFILE=$PWD/$INFO" >> "$GITHUB_ENV"
+          ls -la "$OUT" "$INFO"
+          cat "$INFO"
+
+      - name: Verify plugin (linux/amd64 only)
+        if: matrix.goos == 'linux' && matrix.goarch == 'amd64'
+        run: |
+          cd coredns
+          ./coredns-dnsredir-*-linux-amd64 -version
+          ./coredns-dnsredir-*-linux-amd64 -plugins | grep -q dnsredir
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: coredns-dnsredir-${{ env.COREDNS_TAG }}-${{ matrix.goos }}-${{ matrix.goarch }}
+          path: |
+            ${{ env.ARTIFACT }}
+            ${{ env.INFOFILE }}
+          if-no-files-found: error
+
+      - name: Run summary
+        if: always()
+        run: |
+          echo "## Build CoreDNS with dnsredir ${COREDNS_TAG}" >> "$GITHUB_STEP_SUMMARY"
+          echo "- CoreDNS version: **${COREDNS_TAG}** (stock release, official plugins only)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Custom plugin: **dnsredir** (leiless/dnsredir, latest master)" >> "$GITHUB_STEP_SUMMARY"
+          echo "- Target: ${{ matrix.goos }}-${{ matrix.goarch }}" >> "$GITHUB_STEP_SUMMARY"
